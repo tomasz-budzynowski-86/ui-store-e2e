@@ -1,5 +1,3 @@
-"""CLI options, the WebDriver fixture and HTML report attachments."""
-
 import base64
 from pathlib import Path
 
@@ -7,7 +5,6 @@ import pytest
 from pytest_html import extras as html_extras
 from selenium import webdriver
 
-# Selenium Manager (built into Selenium) resolves the driver binaries.
 BROWSERS = {
     "chrome": (webdriver.Chrome, webdriver.ChromeOptions, "--headless=new"),
     "edge": (webdriver.Edge, webdriver.EdgeOptions, "--headless=new"),
@@ -40,7 +37,6 @@ def pytest_runtest_makereport(item, call):
 
     attachments = getattr(report, "extras", [])
 
-    # The test registers its cart screenshot with record_property.
     cart_screenshot = dict(item.user_properties).get("cart_screenshot")
     if cart_screenshot:
         image = Path(cart_screenshot).read_bytes()

@@ -33,10 +33,12 @@ Report: `reports/report.html`. Cart screenshot: `reports/screenshots/cart_total.
 
 ## Design notes
 
-- **Cart items:** product names in the cart must match the selected ones. The cart appends variants (`... / White`), which are ignored.
-- **What is compared:** the sum of the cards' "VAT & Surcharge incl." prices against both totals on the cart page: `Total:` under the item table and `Total` in Order Details. The larger price on a card excludes the per-item "Memory Surcharge" and VAT, so it does not add up to the cart total.
-- **Product selection:** the first cards, in page order, with an enabled "Add to Cart" button. Sold-out products are skipped, and so are those that need a variant chosen ("Select").
+- **Cart items:** the product links in the cart must match the selected products (compared by the `/products/<slug>` part of the URL). Variants are not compared.
+- **What is compared:** the sum of the "VAT & Surcharge incl." prices shown on the product pages against both totals on the cart page: `Total:` under the item table and `Total` in Order Details. The larger price on a page excludes the per-item "Memory Surcharge" and VAT, so it does not add up to the cart total.
+- **Product selection:** the first products, in page order, with an enabled "Add to Cart" or "Select" button on their card. Each one is opened and added from its own page with the preselected variant. Products that turn out to be sold out there are skipped.
+- **Category check:** only products whose URL belongs to the opened category are picked, so cards left over from the previous page are ignored.
+- **Prices:** European format (`1.827,78 €`). Any other grouping raises an error rather than being read partially (`tests/test_utils.py`).
 - **Camera Security:** the store calls this category "Physical Security". Only products named "Camera ..." are picked.
 - **Waits:** explicit waits only. After each add, both cart badges (header and bottom bar) must go up by one.
-- **Locators:** class constants (static methods where they take a parameter) marked `# TODO: verify locator on live DOM`. They matched the live site in December 2026, but the store can change at any time.
+- **Locators:** class constants (static methods where they take a parameter). They matched the live site in December 2026, but the store can change at any time.
 - **VAT:** the rate depends on the visitor's country. Both sides of the assertion come from the same session, so they use the same rate.

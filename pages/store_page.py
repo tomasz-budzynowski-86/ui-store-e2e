@@ -1,50 +1,54 @@
-"""Store catalogue: category navigation and adding in-stock devices to the cart."""
-
 import logging
 from decimal import Decimal
 from typing import NamedTuple
 
 from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 
 from pages.base_page import BASE_URL, BasePage
-from utils import parse_price
+from utils import parse_price, product_slug
 
 log = logging.getLogger(__name__)
 
 
 class Product(NamedTuple):
+    slug: str
     name: str
-    price: Decimal  # VAT and surcharge included
+    price: Decimal
 
 
 class StorePage(BasePage):
-    # In stock (enabled "Add to Cart") and with the VAT-inclusive price already rendered.
-    # "Select" (variant) and "Notify me" (sold out) cards do not match.
-    AVAILABLE_CARDS = (
-        By.XPATH,
-        "//a[contains(@href, '/products/')]"
-        "[.//button[normalize-space()='Add to Cart' and not(@disabled)]]"
-        "[.//div[not(*) and contains(., 'incl.')]]",
-    )  # TODO: verify locator on live DOM
-    CARD_IMAGE = (By.CSS_SELECTOR, "picture img")  # alt = product name  
-    CARD_PRICE = (By.XPATH, ".//div[not(*) and contains(., 'incl.')]")  # TODO: verify locator on live DOM
-    HEADER_CART_BADGE = (By.CSS_SELECTOR, "#header-sticky-wrap [data-test-id='cart-quantity']")  # TODO: verify locator on live DOM
-    # The bottom bar is only rendered once the cart has something in it.
-    FOOTER_CART_BADGE = (By.CSS_SELECTOR, "#cart-summary [data-test-id='cart-quantity']")  # TODO: verify locator on live DOM
+    CARD_IMAGE = (By.CSS_SELECTOR, "picture img")
 
-    # Locators with a parameter.
+    PRODUCT_FOOTER = (By.ID, "variant-sticky-footer")
+    PRODUCT_TITLE = (By.XPATH, "//div[@id='variant-sticky-footer']/../div[1]/descendant::div[not(*)][1]")
+    PRODUCT_PRICE = (By.XPATH, "//div[@id='variant-sticky-footer']//div[not(*) and contains(., 'incl.')]")
+    PRODUCT_ADD_BUTTON = (By.CSS_SELECTOR, "#variant-sticky-footer button[label='Add to Cart']:not([disabled])")
+    PRODUCT_SOLD_OUT_BUTTON = (By.XPATH, "//div[@id='variant-sticky-footer']//button[contains(., 'Notif')]")
+
+    HEADER_CART_BADGE = (By.CSS_SELECTOR, "#header-sticky-wrap [data-test-id='cart-quantity']")
+    FOOTER_CART_BADGE = (By.CSS_SELECTOR, "#cart-summary [data-test-id='cart-quantity']")
+
     @staticmethod
     def category_link(slug: str) -> tuple[str, str]:
-        return By.CSS_SELECTOR, f"a[href$='/category/{slug}']"  # TODO: verify locator on live DOM
+        return By.CSS_SELECTOR, f"a[href$='/category/{slug}']"
 
     @staticmethod
     def active_category(slug: str) -> tuple[str, str]:
-        return By.CSS_SELECTOR, f"a[data-test-id='inline-category-selected'][href$='/category/{slug}']"  # TODO: verify locator on live DOM
+        return By.CSS_SELECTOR, f"a[data-test-id='inline-category-selected'][href$='/category/{slug}']"
 
     @staticmethod
-    def card_add_button(href: str) -> tuple[str, str]:
-        return By.XPATH, f"//a[@href='{href}']//button[normalize-space()='Add to Cart']"  # TODO: verify locator on live DOM
+    def card_image_link(href: str) -> tuple[str, str]:
+        return By.CSS_SELECTOR, f"a[href='{href}'] picture"
+
+    @staticmethod
+    def in_stock_cards(category_slug: str) -> tuple[str, str]:
+        family = category_slug.removeprefix("all-")
+        return By.CSS_SELECTOR, (
+            f"a[href*='/category/{family}'][href*='/products/']:has("
+            "button[label='Add to Cart']:not([disabled]), button[label='Select']:not([disabled]))"
+        )
 
     def open_store(self) -> None:
         self.open(BASE_URL)
@@ -58,41 +62,70 @@ class StorePage(BasePage):
             message=f"Category '{slug}' did not open",
         )
 
-    def add_available_products(self, quantity: int, name_prefix: str = "") -> list[Product]:
-        """Add up to ``quantity`` different in-stock products and return them."""
-        cards = self.wait().until(
-            EC.presence_of_all_elements_located(self.AVAILABLE_CARDS),
-            message="No in-stock products with a VAT-inclusive price found",
-        )
-        # Read everything before clicking, so a re-render cannot make the cards stale.
-        candidates = []
-        for card in cards:
-            name = card.find_element(*self.CARD_IMAGE).get_attribute("alt")
-            if name.startswith(name_prefix):
-                price_text = card.find_element(*self.CARD_PRICE).get_attribute("textContent")
-                candidates.append((Product(name, parse_price(price_text)), card.get_dom_attribute("href")))
-
+    def add_available_products(self, category_slug: str, quantity: int, name_prefix: str = "") -> list[Product]:
         added: list[Product] = []
-        for product, href in candidates:
+        for href in self._in_stock_links(category_slug, name_prefix):
             if len(added) == quantity:
                 break
-            if any(product.name == other.name for other in added):
-                continue
-            self._add_to_cart(href)
-            added.append(product)
-            log.info("Added '%s' (%s EUR)", product.name, product.price)
+            self._open_product(href)
+            if self._can_add_to_cart():
+                product = self._read_product(href)
+                self._add_to_cart()
+                added.append(product)
+                log.info("Added '%s' (%s EUR)", product.name, product.price)
+            else:
+                log.info("Skipped, cannot be added to the cart: %s", href)
+            self._back_to_category()
         return added
+
+    def _in_stock_links(self, category_slug: str, name_prefix: str) -> list[str]:
+        cards = self.wait().until(
+            EC.presence_of_all_elements_located(self.in_stock_cards(category_slug)),
+            message=f"No in-stock products found in '{category_slug}'",
+        )
+        hrefs = [card.get_dom_attribute("href") for card in cards if self._card_name(card).startswith(name_prefix)]
+        return list(dict.fromkeys(hrefs))
+
+    def _card_name(self, card: WebElement) -> str:
+        return card.find_element(*self.CARD_IMAGE).get_attribute("alt")
+
+    def _open_product(self, href: str) -> None:
+        self.safe_click(self.card_image_link(href))
+        self.wait().until(
+            EC.any_of(
+                EC.visibility_of_element_located(self.PRODUCT_PRICE),
+                EC.visibility_of_element_located(self.PRODUCT_SOLD_OUT_BUTTON),
+            ),
+            message=f"Product page did not load: {href}",
+        )
+
+    def _can_add_to_cart(self) -> bool:
+        return bool(self.driver.find_elements(*self.PRODUCT_ADD_BUTTON))
+
+    def _read_product(self, href: str) -> Product:
+        name = self.driver.find_element(*self.PRODUCT_TITLE).text
+        price = parse_price(self.driver.find_element(*self.PRODUCT_PRICE).text)
+        return Product(product_slug(href), name, price)
+
+    def _add_to_cart(self) -> None:
+        expected_count = self._badge_count(self.HEADER_CART_BADGE) + 1
+        self.safe_click(self.PRODUCT_ADD_BUTTON)
+        self._wait_for_badge(self.HEADER_CART_BADGE, expected_count, "Header")
+        self._wait_for_badge(self.FOOTER_CART_BADGE, expected_count, "Footer")
+        log.info("Header and footer cart badges show %d", expected_count)
 
     def _badge_count(self, locator: tuple[str, str]) -> int:
         badges = self.driver.find_elements(*locator)
         return int(badges[0].get_attribute("textContent") or 0) if badges else 0
 
-    def _add_to_cart(self, href: str) -> None:
-        expected_count = self._badge_count(self.HEADER_CART_BADGE) + 1
-        self.safe_click(self.card_add_button(href))
-        for place, locator in (("Header", self.HEADER_CART_BADGE), ("Footer", self.FOOTER_CART_BADGE)):
-            self.wait().until(
-                lambda _: self._badge_count(locator) == expected_count,
-                message=f"{place} cart badge did not reach {expected_count} after adding {href}",
-            )
-        log.info("Header and footer cart badges show %d", expected_count)
+    def _wait_for_badge(self, locator: tuple[str, str], expected_count: int, place: str) -> None:
+        self.wait().until(
+            lambda _: self._badge_count(locator) == expected_count,
+            message=f"{place} cart badge did not reach {expected_count}",
+        )
+
+    def _back_to_category(self) -> None:
+        self.driver.back()
+        self.wait().until(
+            EC.invisibility_of_element_located(self.PRODUCT_FOOTER), message="Did not return to the category page"
+        )

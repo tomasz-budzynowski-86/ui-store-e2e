@@ -1,5 +1,3 @@
-"""Cart ("Shopping Cart") page."""
-
 import logging
 from decimal import Decimal
 from pathlib import Path
@@ -8,31 +6,28 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 
 from pages.base_page import BASE_URL, BasePage
-from utils import parse_price
+from utils import parse_price, product_slug
 
 log = logging.getLogger(__name__)
 
 
 class CartPage(BasePage):
-    URL = f"{BASE_URL}/checkout"  # the store redirects /cart here
+    URL = f"{BASE_URL}/checkout"
 
     TABLE_TOTAL = (By.XPATH, "//div[normalize-space()='Total:']/following::div[1]")
     ORDER_DETAILS_TOTAL = (By.XPATH, "//div[normalize-space()='Total']/following-sibling::div[1]")
-    # Product rows only: surcharge rows have no product link.
-    ITEM_NAMES = (By.XPATH, "//div[@title]/a[contains(@href, '/products/')]")
-    
+    ITEM_LINKS = (By.XPATH, "//div[@title]/a[contains(@href, '/products/')]")
+
     def open_cart(self) -> None:
         self.open(self.URL)
         self.wait().until(EC.visibility_of_element_located(self.TABLE_TOTAL), message="Cart total not shown")
 
-    def item_names(self) -> list[str]:
-        """Return the product names in the cart, without the " / <variant>" suffix."""
+    def item_slugs(self) -> list[str]:
         links = self.wait().until(
-            EC.visibility_of_all_elements_located(self.ITEM_NAMES), message="No products shown in the cart"
+            EC.visibility_of_all_elements_located(self.ITEM_LINKS), message="No products shown in the cart"
         )
-        names = [link.text.split(" / ")[0] for link in links]
-        log.info("Cart items: %s", ", ".join(names))
-        return names
+        log.info("Cart items: %s", ", ".join(link.text for link in links))
+        return [product_slug(link.get_dom_attribute("href")) for link in links]
 
     def table_total(self) -> Decimal:
         return self._read_total(self.TABLE_TOTAL, "Cart table")
